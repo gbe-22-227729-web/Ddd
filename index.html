@@ -1,0 +1,294 @@
+import pygame
+import math
+import random
+import time
+
+# Pygame 초기화
+pygame.init()
+
+# 화면 설정
+WIDTH, HEIGHT = 800, 600
+SCREEN = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Emoji Tower Defense")
+
+# 색상
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+RED = (255, 0, 0)
+BLUE = (0, 0, 255)
+GREEN = (0, 255, 0)
+YELLOW = (255, 255, 0)
+ORANGE = (255, 165, 0)
+
+# 폰트
+FONT_LARGE = pygame.font.Font(None, 40)
+FONT_MEDIUM = pygame.font.Font(None, 30)
+FONT_SMALL = pygame.font.Font(None, 24)
+
+# 게임 변수
+BASE_HEALTH = 100 # 기지 체력
+MONSTER_BASE_DAMAGE = 10 # 기지 피해
+WAVE_NUMBER = 0
+GAME_START_TIME = time.time()
+LAST_DAMAGE_TIME = 0
+DAMAGE_DISPLAY_DURATION = 0.5 # 피해 표시 지속 시간 (초)
+LAST_SPAWN_TIME = time.time()
+SPAWN_INTERVAL = 1.0 # 몬스터 생성 간격
+MONSTERS_PER_WAVE = 10
+WAVE_COOLDOWN = 5.0 # 웨이브 간 대기 시간
+NEXT_WAVE_TIME = time.time() + WAVE_COOLDOWN
+
+# 몬스터 경로 (원형 경로)
+# 화면 중앙에서 약간 위를 중심으로 설정
+CENTER_X, CENTER_Y = WIDTH // 2, HEIGHT // 2 - 50
+RADIUS = 200
+
+# 기지 위치 (출발 위치 및 피해 위치)
+BASE_POS = (CENTER_X + RADIUS, CENTER_Y) # 원형 경로의 시작점 (3시 방향)
+
+# 타워 설정
+TOWER_STATS = {
+    "궁수": {"damage": 10, "color": (0, 150, 0), "symbol": "A"},
+    "검투사": {"damage": 30, "color": (150, 0, 0), "symbol": "G"},
+    "주술사": {"damage": 50, "color": (150, 0, 150), "symbol": "W"},
+    "닌자": {"damage": 100, "color": (0, 0, 150), "symbol": "N"}
+}
+ATTACK_COOLDOWN = 1.5 # 모든 타워 1.5초당 1회 공격
+
+# 클래스 정의
+
+class Monster(pygame.sprite.Sprite):
+    def __init__(self, is_boss=False):
+        super().__init__()
+        self.is_boss = is_boss
+        self.health = 1000 if is_boss else 50 # 보스 체력 1000, 일반몹 체력 50
+        self.speed = 2 # 이동 속도 (각도 변화량)
+        self.radius = 15 if is_boss else 10 # 크기
+        self.angle = 0 # 초기 각도 (라디안)
+        self.image = FONT_MEDIUM.render("👻" if is_boss else "👽", True, BLACK)
+        self.rect = self.image.get_rect()
+        self.update_position()
+
+    def update_position(self):
+        # 시계 방향 회전: 각도 증가
+        # x = R * cos(angle) + center_x
+        # y = R * sin(angle) + center_y
+        # Pygame의 y축은 아래로 갈수록 증가하므로, 시계 방향을 만들려면 sin()에 -를 붙이거나 (일반적인 좌표계에서) 각도를 증가시킵니다.
+        # 여기서는 각도를 증가시키고 일반적인 삼각 함수를 사용하여 Pygame의 좌표계에 맞춥니다.
+        x = CENTER_X + RADIUS * math.cos(math.radians(self.angle))
+        y = CENTER_Y + RADIUS * math.sin(math.radians(self.angle))
+        self.rect.center = (int(x), int(y))
+
+    def update(self):
+        global BASE_HEALTH, LAST_DAMAGE_TIME
+        
+        # 시계 방향으로 이동 (각도 증가)
+        self.angle += self.speed 
+        
+        # 360도를 넘으면 0으로 초기화하고, 기지에 도착으로 간주하여 피해를 입힘
+        if self.angle >= 360:
+            BASE_HEALTH -= MONSTER_BASE_DAMAGE
+            LAST_DAMAGE_TIME = time.time()
+            self.kill() # 몬스터 제거
+            
+        self.update_position()
+
+    def draw(self, surface):
+        surface.blit(self.image, self.rect)
+        
+        # 체력바 표시
+        health_bar_width = self.radius * 2
+        health_bar_height = 5
+        # 최대 체력 계산
+        max_health = 1000 if self.is_boss else 50
+        current_health_ratio = self.health / max_health
+        current_health_width = int(health_bar_width * current_health_ratio)
+
+        # 배경 (빨간색)
+        pygame.draw.rect(surface, RED, (self.rect.x, self.rect.y - 10, health_bar_width, health_bar_height))
+        # 현재 체력 (초록색)
+        pygame.draw.rect(surface, GREEN, (self.rect.x, self.rect.y - 10, current_health_width, health_bar_height))
+
+
+class Tower(pygame.sprite.Sprite):
+    def __init__(self, x, y, type_name):
+        super().__init__()
+        stats = TOWER_STATS[type_name]
+        self.type = type_name
+        self.damage = stats["damage"]
+        self.color = stats["color"]
+        self.symbol = stats["symbol"]
+        self.rect = pygame.Rect(x - 15, y - 15, 30, 30)
+        self.range = 100
+        self.last_attack_time = time.time()
+        
+    def attack(self, target):
+        current_time = time.time()
+        if current_time - self.last_attack_time >= ATTACK_COOLDOWN:
+            # 공격 로직 (가장 가까운 몬스터 공격)
+            target.health -= self.damage
+            self.last_attack_time = current_time
+            if target.health <= 0:
+                target.kill()
+            return True
+        return False
+        
+    def draw(self, surface):
+        # 타워 몸체
+        pygame.draw.circle(surface, self.color, self.rect.center, 15)
+        # 타워 심볼
+        text_surf = FONT_SMALL.render(self.symbol, True, WHITE)
+        text_rect = text_surf.get_rect(center=self.rect.center)
+        surface.blit(text_surf, text_rect)
+        # 사거리 표시 (디버그용, 실제 게임에서는 제거 가능)
+        pygame.draw.circle(surface, self.color, self.rect.center, self.range, 1)
+
+# 스프라이트 그룹
+all_sprites = pygame.sprite.Group()
+monsters = pygame.sprite.Group()
+towers = pygame.sprite.Group()
+
+# 타워 초기 배치 (예시)
+towers.add(Tower(CENTER_X + 50, CENTER_Y, "궁수"))
+towers.add(Tower(CENTER_X - 50, CENTER_Y, "검투사"))
+towers.add(Tower(CENTER_X, CENTER_Y + 50, "주술사"))
+towers.add(Tower(CENTER_X, CENTER_Y - 50, "닌자"))
+all_sprites.add(towers)
+
+# 함수 정의
+
+def draw_background():
+    # 간단한 배경: 검은색 바탕에 흰색 원형 경로
+    SCREEN.fill(BLACK)
+    # 원형 경로
+    pygame.draw.circle(SCREEN, WHITE, (CENTER_X, CENTER_Y), RADIUS, 5)
+    # 기지 (출발/도착점)
+    pygame.draw.circle(SCREEN, RED, BASE_POS, 20)
+    base_text = FONT_SMALL.render("기지", True, WHITE)
+    SCREEN.blit(base_text, (BASE_POS[0] - 15, BASE_POS[1] - 8))
+    
+def draw_ui():
+    # 기지 체력 표시
+    health_text = FONT_LARGE.render(f"기지 체력: {BASE_HEALTH}", True, WHITE)
+    SCREEN.blit(health_text, (10, 10))
+    
+    # 시간 표시
+    elapsed_time = int(time.time() - GAME_START_TIME)
+    time_text = FONT_LARGE.render(f"시간: {elapsed_time}s", True, WHITE)
+    SCREEN.blit(time_text, (WIDTH - time_text.get_width() - 10, 10))
+    
+    # 웨이브 정보
+    wave_text = FONT_MEDIUM.render(f"WAVE: {WAVE_NUMBER}", True, YELLOW)
+    SCREEN.blit(wave_text, (10, 50))
+    
+    # 피해 표시
+    if time.time() - LAST_DAMAGE_TIME < DAMAGE_DISPLAY_DURATION and LAST_DAMAGE_TIME != 0:
+        damage_surf = FONT_LARGE.render(f"-{MONSTER_BASE_DAMAGE}", True, RED)
+        SCREEN.blit(damage_surf, (BASE_POS[0] + 30, BASE_POS[1]))
+
+def spawn_wave():
+    global WAVE_NUMBER, LAST_SPAWN_TIME, NEXT_WAVE_TIME
+    WAVE_NUMBER += 1
+    
+    # 보스 체크: 3번째 웨이브마다 보스 생성
+    is_boss_wave = (WAVE_NUMBER % 3 == 0)
+    
+    # 몬스터 생성 (스폰 로직은 메인 루프에서 처리)
+    NEXT_WAVE_TIME = time.time() + WAVE_COOLDOWN + (MONSTERS_PER_WAVE * SPAWN_INTERVAL) # 다음 웨이브 시작 시간 설정
+    
+    return is_boss_wave
+
+
+# 메인 루프
+running = True
+clock = pygame.time.Clock()
+spawn_counter = 0
+current_wave_is_boss = False
+wave_in_progress = False
+
+# 첫 웨이브 시작
+spawn_wave()
+wave_in_progress = True
+
+while running:
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+            
+    # 게임 로직 업데이트
+    
+    # 1. 웨이브 스폰 로직
+    if not wave_in_progress and time.time() >= NEXT_WAVE_TIME:
+        current_wave_is_boss = spawn_wave()
+        wave_in_progress = True
+        spawn_counter = 0
+
+    if wave_in_progress:
+        # 몬스터 스폰
+        if spawn_counter < MONSTERS_PER_WAVE or (current_wave_is_boss and spawn_counter == MONSTERS_PER_WAVE):
+            if time.time() - LAST_SPAWN_TIME >= SPAWN_INTERVAL:
+                # 보스 웨이브는 10마리의 일반몹 후 1마리 보스 생성
+                if current_wave_is_boss and spawn_counter == MONSTERS_PER_WAVE:
+                    new_monster = Monster(is_boss=True) # 보스
+                    monsters.add(new_monster)
+                    all_sprites.add(new_monster)
+                    spawn_counter += 1 # 보스도 카운트에 포함
+                    LAST_SPAWN_TIME = time.time()
+                elif spawn_counter < MONSTERS_PER_WAVE:
+                    new_monster = Monster(is_boss=False) # 일반몹
+                    monsters.add(new_monster)
+                    all_sprites.add(new_monster)
+                    spawn_counter += 1
+                    LAST_SPAWN_TIME = time.time()
+        
+        # 웨이브 종료 조건
+        if (current_wave_is_boss and spawn_counter > MONSTERS_PER_WAVE) or \
+           (not current_wave_is_boss and spawn_counter == MONSTERS_PER_WAVE):
+            if not monsters:
+                wave_in_progress = False
+                NEXT_WAVE_TIME = time.time() + WAVE_COOLDOWN
+
+
+    # 2. 타워 공격 로직
+    for tower in towers:
+        # 사거리 내의 몬스터 찾기
+        targets = []
+        for monster in monsters:
+            distance = math.sqrt((tower.rect.centerx - monster.rect.centerx)**2 + 
+                                 (tower.rect.centery - monster.rect.centery)**2)
+            if distance <= tower.range:
+                targets.append(monster)
+        
+        if targets:
+            # 가장 가까운 몬스터를 찾아서 공격 (가장 가까운 몬스터를 공격하는 로직이 없으므로 일단 첫 번째 몬스터 공격)
+            # *실제 게임에서는 가장 가까운 몬스터나 가장 진행된 몬스터를 공격해야 합니다.*
+            tower.attack(targets[0])
+            
+            
+    # 3. 몬스터 이동 업데이트
+    monsters.update()
+    
+    # 기지 체력 확인
+    if BASE_HEALTH <= 0:
+        running = False # 게임 종료
+
+    # 그리기
+    draw_background()
+    
+    # 몬스터와 타워 그리기
+    for sprite in all_sprites:
+        # Monster 클래스의 draw 함수 사용
+        if isinstance(sprite, Monster):
+            sprite.draw(SCREEN)
+        # Tower 클래스의 draw 함수 사용
+        elif isinstance(sprite, Tower):
+            sprite.draw(SCREEN)
+            
+    draw_ui()
+
+    pygame.display.flip()
+    
+    # FPS 설정
+    clock.tick(60)
+
+pygame.quit()
